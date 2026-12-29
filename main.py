@@ -1,64 +1,89 @@
 
-from src.rag.graph import rag_app
+from langchain_core.messages import HumanMessage
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.store.sqlite import SqliteStore
+
+from src.rag.graph import build_rag_graph
 
 
 def main():
 
     print("=" * 60)
-    print("INTELLIGENT RAG APPLICATION")
+    print("INTELLIGENT RAG WITH SHORT-TERM AND LONG-TERM MEMORY")
     print("=" * 60)
 
-    print("\nWelcome to the RAG Question Answering System!")
-    print("Ask questions about your uploaded VTT transcripts.")
-    print("Type 'exit' to stop the application.")
+    user_id = "user_001"
 
-    while True:
+    with (
+        SqliteSaver.from_conn_string("checkpoints.sqlite") as checkpointer,
+        SqliteStore.from_conn_string("long_term_memory.sqlite") as store
+    ):
 
-        question = input("\nEnter your question: ").strip()
+        checkpointer.setup()
+        store.setup()
 
-        # Exit application
-        if question.lower() in ["exit", "quit"]:
-            print("\nThank you for using Intelligent RAG!")
-            break
+        rag_app = build_rag_graph(
+            checkpointer,
+            store
+        )
 
-        if not question:
-            print("Please enter a valid question.")
-            continue
+        while True:
 
-        try:
+            thread_id = input(
+                "\nEnter conversation ID: "
+            ).strip()
 
-            # Initial state
-            initial_state = {
-                "question": question,
-                "context": "",
-                "answer": "",
-                "sources": []
+            if not thread_id:
+                print("Please enter a conversation ID.")
+                continue
+
+            config = {
+                "configurable": {
+                    "thread_id": thread_id
+                }
             }
 
-            print("\nProcessing your question...")
+            question = input(
+                "\nEnter your question: "
+            ).strip()
 
-            # Execute LangGraph
-            result = rag_app.invoke(initial_state)
+            if question.lower() in ["exit", "quit"]:
+                print("Goodbye!")
+                break
 
-            # Display answer
-            print("\n" + "=" * 60)
-            print("ANSWER")
-            print("=" * 60)
+            if not question:
+                print("Please enter a valid question.")
+                continue
 
-            print(result["answer"])
+            initial_state = {
+                "question": question,
+                "messages": [
+                    HumanMessage(content=question)
+                ]
+            }
 
-            # Display sources
-            print("\n" + "=" * 60)
-            print("SOURCE DOCUMENTS")
-            print("=" * 60)
+            try:
 
-            for source in result["sources"]:
-                print("-", source)
+                result = rag_app.invoke(
+                    initial_state,
+                    config=config,
+                    context={
+                        "user_id": user_id
+                    }
+                )
 
-        except Exception as e:
+                print("\nANSWER:")
+                print(result["answer"])
 
-            print("\nSomething went wrong!")
-            print("Error:", str(e))
+                print("\nSOURCES:")
+
+                for source in result["sources"]:
+                    print("-", source)
+
+            except Exception as e:
+
+                print("\nError:", str(e))
 
 
 if __name__ == "__main__":

@@ -8,25 +8,29 @@ llm = ChatOpenAI(
 )
 
 
-def generate_answer(question, context):
-    """
-    Generate an answer using the question
-    and retrieved document context.
-    """
+def generate_answer(question, context, chat_history=""):
 
     prompt = f"""
 You are a helpful AI assistant.
 
-Answer the user's question using only the
-provided context.
+Use the retrieved context to answer the user's question.
 
-If the answer is not available in the context,
-say that you don't have enough information.
+You can also use the conversation history to
+understand follow-up questions and references.
 
-Context:
+Do not invent facts that are not supported by
+the retrieved context.
+
+If the required information is unavailable,
+clearly say that you don't have enough information.
+
+Conversation History:
+{chat_history}
+
+Retrieved Context:
 {context}
 
-Question:
+Current Question:
 {question}
 
 Answer:
