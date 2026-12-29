@@ -10,7 +10,7 @@ from src.rag.graph import build_rag_graph
 def main():
 
     print("=" * 60)
-    print("INTELLIGENT RAG WITH SHORT-TERM AND LONG-TERM MEMORY")
+    print("INTELLIGENT RAG WITH AUTOMATIC MEMORY")
     print("=" * 60)
 
     user_id = "user_001"
@@ -23,10 +23,7 @@ def main():
         checkpointer.setup()
         store.setup()
 
-        rag_app = build_rag_graph(
-            checkpointer,
-            store
-        )
+        rag_app = build_rag_graph(checkpointer, store)
 
         while True:
 
@@ -37,12 +34,6 @@ def main():
             if not thread_id:
                 print("Please enter a conversation ID.")
                 continue
-
-            config = {
-                "configurable": {
-                    "thread_id": thread_id
-                }
-            }
 
             question = input(
                 "\nEnter your question: "
@@ -55,6 +46,12 @@ def main():
             if not question:
                 print("Please enter a valid question.")
                 continue
+
+            config = {
+                "configurable": {
+                    "thread_id": thread_id
+                }
+            }
 
             initial_state = {
                 "question": question,
