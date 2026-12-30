@@ -1,7 +1,6 @@
 
 from langchain_openai import ChatOpenAI
 
-# Initialize the LLM
 llm = ChatOpenAI(
     model="gpt-4o-mini",
     temperature=0
@@ -36,6 +35,11 @@ Current Question:
 Answer:
 """
 
-    response = llm.invoke(prompt)
+    # Generate the answer token by token
+    answer = ""
 
-    return response.content
+    for chunk in llm.stream(prompt):
+        if isinstance(chunk.content, str):
+            answer += chunk.content
+
+    return answer

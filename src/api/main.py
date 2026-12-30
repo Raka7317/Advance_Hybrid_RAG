@@ -1,14 +1,14 @@
 
 from contextlib import asynccontextmanager, ExitStack
-
+from src.api.routers import stream
 from fastapi import FastAPI
-
+from fastapi.middleware.cors import CORSMiddleware
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.store.sqlite import SqliteStore
 
 from src.rag.graph import build_rag_graph
 
-from src.api.routers import chat, history, memory
+from src.api.routers import chat, history, memory, stream
 
 
 @asynccontextmanager
@@ -48,12 +48,24 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+# CORS configuration
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:8501",
+        "http://127.0.0.1:8501"
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"]
+)
+
 
 # Register routers
 app.include_router(chat.router)
 app.include_router(history.router)
 app.include_router(memory.router)
-
+app.include_router(stream.router)
 
 @app.get("/", tags=["General"])
 def home():
