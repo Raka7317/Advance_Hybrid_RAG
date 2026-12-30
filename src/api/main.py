@@ -1,18 +1,30 @@
 
 from contextlib import asynccontextmanager, ExitStack
-from src.api.routers import stream
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.store.sqlite import SqliteStore
 
 from src.rag.graph import build_rag_graph
 
-from src.api.routers import chat, history, memory, stream
+from src.api.conversation_db import initialize_conversation_db
+
+from src.api.routers import (
+    chat,
+    history,
+    memory,
+    stream,
+    conversations
+)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+
+    # Initialize conversation metadata database
+    initialize_conversation_db()
 
     with ExitStack() as stack:
 
@@ -48,6 +60,7 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+
 # CORS configuration
 app.add_middleware(
     CORSMiddleware,
@@ -66,6 +79,8 @@ app.include_router(chat.router)
 app.include_router(history.router)
 app.include_router(memory.router)
 app.include_router(stream.router)
+app.include_router(conversations.router)
+
 
 @app.get("/", tags=["General"])
 def home():

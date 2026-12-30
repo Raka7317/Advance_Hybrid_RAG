@@ -46,9 +46,7 @@ class RAGState(TypedDict):
 
 
 # Node 1: Retrieve documents
-def retrieve_node(state: RAGState):
-
-    print("\nRetrieving documents...")
+def retrieve_node(state):
 
     documents = retrieve_documents(
         question=state["question"],
@@ -59,7 +57,7 @@ def retrieve_node(state: RAGState):
         doc.page_content for doc in documents
     )
 
-    sources = list(set(
+    sources = list(dict.fromkeys(
         doc.metadata.get("source", "Unknown")
         for doc in documents
     ))
@@ -95,9 +93,10 @@ def memory_node(state: RAGState, runtime: Runtime[Context]):
 
 
 # Node 3: Generate answer
-def generate_node(state: RAGState):
 
-    print("\nGenerating answer...")
+from langgraph.config import get_stream_writer
+
+def generate_node(state):
 
     previous_messages = state.get("messages", [])[:-1]
 
@@ -114,17 +113,43 @@ User Long-Term Memories:
 {state.get("long_term_memories", "")}
 """
 
-    answer = generate_answer(
-        question=state["question"],
-        context=combined_context,
-        chat_history=chat_history
-    )
+    writer = get_stream_writer()
+
+    answer = ""
+
+    prompt = f"""
+You are a helpful AI assistant.
+
+Use the retrieved context to answer the user's question.
+
+Conversation History:
+{chat_history}
+
+Retrieved Context:
+{combined_context}
+
+Current Question:
+{state["question"]}
+
+Answer:
+"""
+
+    for chunk in memory_llm.stream(prompt):
+
+        if isinstance(chunk.content, str) and chunk.content:
+
+            answer += chunk.content
+
+            # Send each generated chunk immediately
+            writer({
+                "token": chunk.content
+            })
+
+    from langchain_core.messages import AIMessage
 
     return {
         "answer": answer,
-        "messages": [
-            AIMessage(content=answer)
-        ]
+        "messages": [AIMessage(content=answer)]
     }
 
 

@@ -1,9 +1,9 @@
 
 from fastapi import APIRouter, HTTPException, Request
-
 from langchain_core.messages import HumanMessage
 
 from src.api.schemas.chat import ChatRequest, ChatResponse
+from src.api.conversation_db import save_conversation
 
 
 router = APIRouter(
@@ -33,33 +33,43 @@ def chat(request: ChatRequest, http_request: Request):
             detail="Question cannot be empty."
         )
 
+    user_id = request.user_id.strip()
+    thread_id = request.thread_id.strip()
+    question = request.question.strip()
+
     config = {
         "configurable": {
-            "thread_id": request.thread_id
+            "thread_id": thread_id
         }
     }
 
     initial_state = {
-        "question": request.question.strip(),
+        "question": question,
         "messages": [
-            HumanMessage(content=request.question.strip())
+            HumanMessage(content=question)
         ]
     }
 
     try:
 
+        save_conversation(
+            user_id,
+            thread_id,
+            question
+        )
+
         result = http_request.app.state.rag_app.invoke(
             initial_state,
             config=config,
             context={
-                "user_id": request.user_id
+                "user_id": user_id
             }
         )
 
         return ChatResponse(
-            user_id=request.user_id,
-            thread_id=request.thread_id,
-            question=request.question,
+            user_id=user_id,
+            thread_id=thread_id,
+            question=question,
             answer=result["answer"],
             sources=result["sources"]
         )

@@ -1,6 +1,5 @@
 
-from fastapi import APIRouter, HTTPException, Request
-
+from fastapi import APIRouter, Request, HTTPException
 
 router = APIRouter(
     prefix="/history",
@@ -14,37 +13,52 @@ def get_conversation_history(
     request: Request
 ):
 
-    config = {
-        "configurable": {
-            "thread_id": thread_id
-        }
-    }
-
     try:
 
-        checkpoint = request.app.state.rag_app.get_state(config)
+        config = {
+            "configurable": {
+                "thread_id": thread_id
+            }
+        }
 
-        if not checkpoint.values:
+        # Retrieve saved LangGraph state
+        state = request.app.state.rag_app.get_state(
+            config
+        )
+
+        # Check whether checkpoint exists
+        if not state or not state.values:
 
             return {
                 "thread_id": thread_id,
                 "messages": []
             }
 
-        messages = checkpoint.values.get("messages", [])
+        messages = state.values.get(
+            "messages", []
+        )
 
-        history = []
+        formatted_messages = []
 
         for message in messages:
 
-            history.append({
-                "role": message.type,
+            if message.type == "human":
+                role = "user"
+
+            elif message.type == "ai":
+                role = "assistant"
+
+            else:
+                continue
+
+            formatted_messages.append({
+                "role": role,
                 "content": message.content
             })
 
         return {
             "thread_id": thread_id,
-            "messages": history
+            "messages": formatted_messages
         }
 
     except Exception as e:

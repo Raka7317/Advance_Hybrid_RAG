@@ -6,6 +6,7 @@ from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage
 
 from src.api.schemas.chat import ChatRequest
+from src.api.conversation_db import save_conversation
 
 
 router = APIRouter(
@@ -20,7 +21,6 @@ def stream_chat(
     http_request: Request
 ):
 
-    # Validate input
     if not request.user_id.strip():
         raise HTTPException(
             status_code=400,
@@ -39,69 +39,99 @@ def stream_chat(
             detail="Question cannot be empty."
         )
 
+    user_id = request.user_id.strip()
+    thread_id = request.thread_id.strip()
+    question = request.question.strip()
+
     rag_app = http_request.app.state.rag_app
 
     config = {
         "configurable": {
-            "thread_id": request.thread_id
+            "thread_id": thread_id
         }
     }
 
     initial_state = {
-        "question": request.question.strip(),
+        "question": question,
         "messages": [
-            HumanMessage(
-                content=request.question.strip()
-            )
+            HumanMessage(content=question)
         ]
     }
 
-    # Generate streaming response
+    try:
+
+        save_conversation(
+            user_id,
+            thread_id,
+            question
+        )
+
+    except Exception as e:
+
+        print("Conversation Save Error:", str(e))
+
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to save conversation."
+        )
+
     def generate():
 
         try:
 
-            for message, metadata in rag_app.stream(
+            for event in rag_app.stream(
                 initial_state,
                 config=config,
                 context={
-                    "user_id": request.user_id
+                    "user_id": user_id
                 },
-                stream_mode="messages"
+                stream_mode=["custom", "updates"]
             ):
 
-                # Forward AI-generated text chunks
-                if (
-                    getattr(message, "type", None) == "ai"
-                    and isinstance(message.content, str)
-                    and message.content
-                ):
+                stream_type, event_data = event
 
-                    data = json.dumps({
-                        "content": message.content
-                    })
+                # Send generated answer tokens
+                if stream_type == "custom":
 
-                    yield f"data: {data}\n\n"
+                    if "token" in event_data:
 
-            # Indicate completion
+                        yield "data: " + json.dumps({
+                            "type": "content",
+                            "content": event_data["token"]
+                        }) + "\n\n"
+
+                # Send retrieval sources
+                elif stream_type == "updates":
+
+                    retrieve_result = event_data.get(
+                        "retrieve", {}
+                    )
+
+                    if retrieve_result:
+
+                        yield "data: " + json.dumps({
+                            "type": "sources",
+                            "sources": retrieve_result.get(
+                                "sources", []
+                            )
+                        }) + "\n\n"
+
             yield "data: [DONE]\n\n"
 
         except Exception as e:
 
-            print("Streaming API Error:", str(e))
+            print("Streaming Error:", str(e))
 
-            data = json.dumps({
+            yield "data: " + json.dumps({
+                "type": "error",
                 "error": "Answer generation failed."
-            })
-
-            yield f"data: {data}\n\n"
+            }) + "\n\n"
 
     return StreamingResponse(
         generate(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
             "X-Accel-Buffering": "no"
         }
     )
