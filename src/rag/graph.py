@@ -12,12 +12,15 @@ from langgraph.config import get_stream_writer
 from langchain_core.messages import AnyMessage, AIMessage
 from langchain_openai import ChatOpenAI
 
-# Existing RAG components
+# Corrective RAG components
 from src.rag.retriever import retrieve_documents
 from src.rag.grader import grade_and_separate_documents
 from src.rag.router import route_documents
 from src.rag.web_search import search_web
 from src.rag.query_rewriter import rewrite_query
+
+# Self-RAG component
+from src.rag.self_rag_graph import build_self_rag_graph
 
 
 # ==========================================
@@ -28,6 +31,9 @@ memory_llm = ChatOpenAI(
     model="gpt-4o-mini",
     temperature=0
 )
+
+# Build Self-RAG workflow once
+self_rag_workflow = build_self_rag_graph()
 
 
 # ==========================================
@@ -50,17 +56,14 @@ class Context(TypedDict):
 
 
 # ==========================================
-# 4. GRAPH STATE
+# 4. MAIN GRAPH STATE
 # ==========================================
 
 class RAGState(TypedDict):
 
     question: str
-
     context: str
-
     answer: str
-
     sources: List[str]
 
     long_term_memories: str
@@ -68,14 +71,19 @@ class RAGState(TypedDict):
     messages: Annotated[List[AnyMessage], add_messages]
 
     relevant_documents: List
-
     irrelevant_documents: List
+    _retrieved_documents: List
 
     route: str
 
     web_context: str
-
     web_sources: List
+
+    # Self-RAG fields
+    accepted: bool
+    feedback: str
+    revision_count: int
+    final_status: str
 
 
 # ==========================================
@@ -94,13 +102,13 @@ def retrieve_node(state: RAGState):
     print("Retrieved Documents:", len(documents))
 
     return {
+        "_retrieved_documents": documents,
         "relevant_documents": [],
         "irrelevant_documents": [],
         "context": "",
         "sources": [],
         "web_context": "",
-        "web_sources": [],
-        "_retrieved_documents": documents
+        "web_sources": []
     }
 
 
@@ -128,7 +136,7 @@ def grade_node(state: RAGState):
 
 
 # ==========================================
-# NODE 3: RETRIEVE LONG-TERM MEMORIES
+# NODE 3: RETRIEVE LONG-TERM MEMORY
 # ==========================================
 
 def memory_node(state: RAGState, runtime: Runtime[Context]):
@@ -155,7 +163,7 @@ def memory_node(state: RAGState, runtime: Runtime[Context]):
 
 
 # ==========================================
-# NODE 4: SELECT CORRECTIVE RAG ROUTE
+# NODE 4: CORRECTIVE RAG ROUTING
 # ==========================================
 
 def routing_node(state: RAGState):
@@ -172,10 +180,6 @@ def routing_node(state: RAGState):
     }
 
 
-# ==========================================
-# CONDITIONAL ROUTING FUNCTION
-# ==========================================
-
 def decide_route(state: RAGState):
 
     return state["route"]
@@ -183,13 +187,12 @@ def decide_route(state: RAGState):
 
 # ==========================================
 # NODE 5A: CORRECT ROUTE
-# USE RELEVANT DOCUMENTS ONLY
 # ==========================================
 
 def correct_node(state: RAGState):
 
     print("\nCORRECT ROUTE SELECTED")
-    print("Using relevant ChromaDB documents only.")
+    print("Using ChromaDB documents only.")
 
     documents = state["relevant_documents"]
 
@@ -211,15 +214,12 @@ def correct_node(state: RAGState):
 
 # ==========================================
 # NODE 5B: AMBIGUOUS ROUTE
-# RELEVANT DOCUMENTS + INTERNET SEARCH
 # ==========================================
 
 def ambiguous_node(state: RAGState):
 
     print("\nAMBIGUOUS ROUTE SELECTED")
-    print("Using relevant documents and internet search.")
 
-    # Keep relevant local documents
     documents = state["relevant_documents"]
 
     local_context = "\n\n".join(
@@ -232,17 +232,17 @@ def ambiguous_node(state: RAGState):
         for document in documents
     ))
 
-    # Rewrite query for internet search
     search_query = rewrite_query(state["question"])
 
-    # Search the internet
     web_result = search_web(search_query)
 
     web_context = web_result["web_context"]
 
-    web_sources = [
+    web_sources = web_result["web_sources"]
+
+    web_source_names = [
         f"Web: {source['title']} - {source['url']}"
-        for source in web_result["web_sources"]
+        for source in web_sources
     ]
 
     combined_context = f"""
@@ -255,46 +255,48 @@ ADDITIONAL INTERNET INFORMATION:
 
     return {
         "context": combined_context,
-        "sources": local_sources + web_sources
+        "sources": local_sources + web_source_names,
+        "web_context": web_context,
+        "web_sources": web_sources
     }
 
 
 # ==========================================
 # NODE 5C: INCORRECT ROUTE
-# INTERNET SEARCH ONLY
 # ==========================================
 
 def incorrect_node(state: RAGState):
 
     print("\nINCORRECT ROUTE SELECTED")
-    print("Using internet search only.")
 
-    # Rewrite the query
     search_query = rewrite_query(state["question"])
 
-    # Search the internet
     web_result = search_web(search_query)
 
     web_context = web_result["web_context"]
 
-    web_sources = [
+    web_sources = web_result["web_sources"]
+
+    web_source_names = [
         f"Web: {source['title']} - {source['url']}"
-        for source in web_result["web_sources"]
+        for source in web_sources
     ]
 
     return {
         "context": web_context,
-        "sources": web_sources
+        "sources": web_source_names,
+        "web_context": web_context,
+        "web_sources": web_sources
     }
 
 
 # ==========================================
-# NODE 6: GENERATE ANSWER
+# NODE 6: GENERATE INITIAL ANSWER
 # ==========================================
 
 def generate_node(state: RAGState):
 
-    print("\nGenerating final answer...")
+    print("\nGenerating initial answer...")
 
     previous_messages = state.get("messages", [])[:-1]
 
@@ -303,39 +305,28 @@ def generate_node(state: RAGState):
         for message in previous_messages
     )
 
-    combined_context = f"""
-Retrieved Information:
-{state.get("context", "")}
-
-User Long-Term Memories:
-{state.get("long_term_memories", "")}
-"""
-
-    writer = get_stream_writer()
-
-    answer = ""
-
     prompt = f"""
-You are a helpful AI assistant using a Corrective RAG system.
+You are a helpful AI assistant using Corrective RAG.
 
-Answer the user's question using the retrieved information.
+Answer the user's question using the retrieved context.
 
-IMPORTANT RULES:
+RULES:
 
-1. Use the provided context as your evidence.
+1. Use the provided context as evidence.
 2. Do not invent facts or sources.
-3. If the context does not contain enough information,
-   clearly explain that the available information is insufficient.
-4. Distinguish information from local documents and the internet
-   when relevant.
-5. Use conversation history to understand the user's intent.
-6. Do not reveal private long-term memories unnecessarily.
+3. Explain when information is insufficient.
+4. Distinguish local and internet information when relevant.
+5. Use conversation history to understand the question.
+6. Do not reveal private memories unnecessarily.
 
 Conversation History:
 {chat_history}
 
 Retrieved Context:
-{combined_context}
+{state.get("context", "")}
+
+Long-Term Memories:
+{state.get("long_term_memories", "")}
 
 Current Question:
 {state["question"]}
@@ -343,24 +334,106 @@ Current Question:
 Answer:
 """
 
-    for chunk in memory_llm.stream(prompt):
+    response = memory_llm.invoke(prompt)
 
-        if isinstance(chunk.content, str) and chunk.content:
+    answer = response.content.strip()
 
-            answer += chunk.content
-
-            writer({
-                "token": chunk.content
-            })
+    print("\nInitial answer generated.")
 
     return {
         "answer": answer,
-        "messages": [AIMessage(content=answer)]
+        "accepted": False,
+        "feedback": "",
+        "revision_count": 0,
+        "final_status": ""
     }
 
 
 # ==========================================
-# NODE 7: SAVE LONG-TERM MEMORIES
+# NODE 7: SELF-RAG EVALUATION AND REVISION
+# ==========================================
+
+def self_rag_node(state: RAGState):
+
+    print("\nStarting Self-RAG evaluation...")
+
+    result = self_rag_workflow.invoke({
+
+        "question": state["question"],
+
+        "context": state["context"],
+
+        "answer": state["answer"],
+
+        "feedback": "",
+
+        "accepted": False,
+
+        "revision_count": 0,
+
+        "max_revisions": 2,
+
+        "evidence_sufficient": False,
+
+        "web_context": "",
+
+        "web_sources": [],
+
+        "final_status": ""
+    })
+
+    # Preserve additional internet sources
+    updated_sources = list(state.get("sources", []))
+
+    additional_sources = [
+        f"Web: {source['title']} - {source['url']}"
+        for source in result.get("web_sources", [])
+    ]
+
+    updated_sources = list(dict.fromkeys(
+        updated_sources + additional_sources
+    ))
+
+    return {
+        "answer": result["answer"],
+        "context": result.get("context", state["context"]),
+        "accepted": result["accepted"],
+        "feedback": result["feedback"],
+        "revision_count": result["revision_count"],
+        "final_status": result["final_status"],
+        "sources": updated_sources
+    }
+
+
+# ==========================================
+# NODE 8: STREAM FINAL ANSWER
+# ==========================================
+
+def stream_final_node(state: RAGState):
+
+    print("\nStreaming validated final answer...")
+
+    answer = state["answer"]
+
+    writer = get_stream_writer()
+
+    # Stream the already validated answer in chunks.
+    # Do not generate a second answer here.
+    for index in range(0, len(answer), 20):
+
+        writer({
+            "token": answer[index:index + 20]
+        })
+
+    return {
+        "messages": [
+            AIMessage(content=answer)
+        ]
+    }
+
+
+# ==========================================
+# NODE 9: SAVE LONG-TERM MEMORY
 # ==========================================
 
 def save_memory_node(state: RAGState, runtime: Runtime[Context]):
@@ -388,9 +461,8 @@ Analyze the user's latest conversation.
 
 Tasks:
 1. Identify useful, non-sensitive facts about the user.
-2. Compare them with existing memories.
-3. Avoid duplicate memories.
-4. Do not save passwords, API keys, health information,
+2. Avoid duplicate memories.
+3. Do not save passwords, API keys, health information,
    financial information, or highly sensitive details.
 
 Existing memories:
@@ -432,7 +504,7 @@ Assistant response:
 
 
 # ==========================================
-# BUILD CORRECTIVE RAG GRAPH
+# BUILD UNIFIED RAG GRAPH
 # ==========================================
 
 def build_rag_graph(checkpointer, store):
@@ -453,6 +525,11 @@ def build_rag_graph(checkpointer, store):
     workflow.add_node("incorrect", incorrect_node)
 
     workflow.add_node("generate", generate_node)
+
+    workflow.add_node("self_rag", self_rag_node)
+
+    workflow.add_node("stream_final", stream_final_node)
+
     workflow.add_node("save_memory", save_memory_node)
 
     # Main workflow
@@ -464,7 +541,7 @@ def build_rag_graph(checkpointer, store):
 
     workflow.add_edge("memory", "routing")
 
-    # Three-way conditional routing
+    # Corrective RAG conditional routing
     workflow.add_conditional_edges(
         "routing",
         decide_route,
@@ -475,13 +552,20 @@ def build_rag_graph(checkpointer, store):
         }
     )
 
-    # Join all three branches
+    # Join corrective branches
     workflow.add_edge("correct", "generate")
     workflow.add_edge("ambiguous", "generate")
     workflow.add_edge("incorrect", "generate")
 
-    # Final workflow
-    workflow.add_edge("generate", "save_memory")
+    # Self-RAG evaluation
+    workflow.add_edge("generate", "self_rag")
+
+    # Stream only after Self-RAG finishes
+    workflow.add_edge("self_rag", "stream_final")
+
+    # Save memory after final answer
+    workflow.add_edge("stream_final", "save_memory")
+
     workflow.add_edge("save_memory", END)
 
     return workflow.compile(
