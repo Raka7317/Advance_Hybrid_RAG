@@ -544,9 +544,6 @@ This project uses the following open-source frameworks and services:
 
 ---
 
-## License
-
-This project is available for educational and research purposes. Add a suitable open-source license, such as MIT, if you want to permit reuse and redistribution.
 
 ---
 
